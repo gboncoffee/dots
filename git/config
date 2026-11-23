@@ -1,6 +1,6 @@
 [user]
 	email = me@gboncoffee.dev.br
-	name = Gabriel G. de Brito
+	name = Gabriel de Brito
 	signingkey = me@gboncoffee.dev.br
 [core]
 	whitespace = error
