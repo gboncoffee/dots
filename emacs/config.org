@@ -182,6 +182,13 @@ Emacs has a very low default nesting limit that's commonly exceeded even on buil
 (setq max-lisp-eval-depth 10000)
 #+END_SRC
 
+Enable ~upcase-region~ and ~downcase-region~.
+
+#+BEGIN_SRC emacs-lisp
+(put 'upcase-region 'disabled nil)
+(put 'downcase-region 'disabled nil)
+#+END_SRC emacs-lisp
+
 *** Compile mode
 No default command, colorize the buffer.
 
@@ -285,20 +292,6 @@ Electric, auto-fill and selection deletion.
 (delete-selection-mode t)
 #+END_SRC
 
-*** Xrefs
-So the editor is a little less dumb.
-
-#+BEGIN_SRC emacs-lisp
-(use-package dumb-jump
-  :custom (dumb-jump-prefer-searcher 'rg)
-  :bind (("<f1>" . xref-find-definitions-other-window)
-	 ("<f9>" . xref-find-references))
-  :hook (prog-mode . (lambda ()
-		       (add-to-list
-			'xref-backend-functions
-			#'dumb-jump-xref-activate))))
-#+END_SRC
-
 *** Searching
 Ripgrep is fast. Also, the package automatically configures ~wgrep~ for us and other niceties.
 
@@ -308,6 +301,456 @@ Ripgrep is fast. Also, the package automatically configures ~wgrep~ for us and o
 	 ("<f8>" . rg-literal))
   :config
   (rg-enable-default-bindings))
+#+END_SRC
+
+*** Completion
+In-buffer autocompletion without LSP: the candidates come from snippets and from words in the buffers of the same major mode (plus the language keywords, which cost nothing). The popup is Corfu, which is just a frontend for the builtin ~completion-at-point~.
+
+It's only enabled in programming and configuration modes. Prose buffers (Org, text) are left alone because a popup while writing is annoying.
+
+#+BEGIN_SRC emacs-lisp
+(use-package corfu
+  :hook ((prog-mode conf-mode) . corfu-mode)
+  :custom
+  (corfu-auto t)
+  (corfu-auto-delay 0)
+  (corfu-auto-prefix 1)
+  (corfu-cycle t)
+  (corfu-preselect 'prompt)
+  (corfu-quit-no-match 'separator)
+  (corfu-on-exact-match nil)
+  :bind (:map corfu-map
+	      ("TAB" . corfu-insert-first)
+	      ("<tab>" . corfu-insert-first)))
+#+END_SRC
+
+By default TAB only completes the common prefix of the candidates when none is selected, which does nothing most of the time. Make it insert the selected candidate, or the first one if none is selected. Snippets are expanded when inserted.
+
+#+BEGIN_SRC emacs-lisp
+(defun corfu-insert-first ()
+  "Insert the selected candidate, or the first one if none is selected."
+  (interactive)
+  (when (< corfu--index 0)
+    (corfu--goto 0))
+  (corfu-insert))
+#+END_SRC
+
+Snippets. ~yasnippet-snippets~ is a big collection of snippets for most languages, including the treesitter modes. The global mode is enabled right when the package loads instead of in ~after-init-hook~, so it also works when the configuration is reloaded in a running Emacs.
+
+#+BEGIN_SRC emacs-lisp
+(use-package yasnippet
+  :demand t
+  :diminish yas-minor-mode
+  :config
+  (yas-global-mode 1))
+
+(use-package yasnippet-snippets
+  :after yasnippet)
+#+END_SRC
+
+Editing the text of an active snippet in some ways (like deleting a block that contains one of its fields or mirrors, or expanding a snippet inside another) can leave yasnippet in a broken state, where its ~post-command-hook~ function signals an error after every command (typically "Wrong type argument: markerp", because the snippet's markers were already turned into plain positions). Emacs then removes that function from the hook for good, and from then on every expansion in that buffer fails with "~yas-expand-snippet~ needs properly setup ~yas-minor-mode~".
+
+Instead, catch the error and throw away the state of all active snippets in the buffer: their overlays and bookkeeping. Exiting them normally doesn't work, since that goes through the same broken markers. The text and point are left untouched, it just stops being a snippet, and yasnippet keeps working.
+
+#+BEGIN_SRC emacs-lisp
+(defun yas-discard-all-snippets ()
+  "Forget all active snippets in the current buffer, keeping their text."
+  (let ((yas--inhibit-overlay-hooks t))
+    (dolist (overlay (overlays-in (point-min) (point-max)))
+      (when (overlay-get overlay 'yas--snippet)
+        (delete-overlay overlay)))
+    (when (overlayp yas--active-field-overlay)
+      (delete-overlay yas--active-field-overlay))
+    (mapc #'delete-overlay yas--field-protection-overlays)
+    (setq yas--field-protection-overlays nil)
+    (setq yas--active-snippets nil)
+    (setq yas--snippets-to-move nil)))
+
+(defun yas-post-command-handler-safe (handler &rest args)
+  "Call HANDLER, discarding the active snippets if it fails."
+  (condition-case err
+      (apply handler args)
+    (error
+     (yas-discard-all-snippets)
+     (message "[yas] Snippet discarded after error: %s"
+              (error-message-string err)))))
+
+(with-eval-after-load 'yasnippet
+  (advice-add 'yas--post-command-handler
+              :around #'yas-post-command-handler-safe))
+
+(use-package yasnippet-capf
+  :after yasnippet)
+#+END_SRC
+
+Cape glues the sources together into a single completion function, so snippets, buffer words and keywords show up in the same popup. In Emacs Lisp buffers the builtin symbol completion is merged in as well. Words that come from more than one source are shown only once, preferring snippets, then buffer words, then keywords.
+
+#+BEGIN_SRC emacs-lisp
+(use-package cape
+  :custom
+  (cape-dabbrev-min-length 3)
+  (cape-dabbrev-buffer-function #'cape-same-mode-buffers))
+
+(defun completion-wrap-dedup (capf)
+  "Call CAPF and remove candidates with duplicate names from its result.
+When the same word comes from more than one source (for example a
+snippet key that is also a word in the buffer), only the first one,
+from the source that comes first, is kept."
+  (pcase (funcall capf)
+    (`(,beg ,end ,table . ,plist)
+     `(,beg ,end
+            ,(lambda (str pred action)
+               (let ((result (funcall table str pred action)))
+                 (if (eq action t)
+                     (delete-dups (copy-sequence result))
+                   result)))
+            . ,plist))))
+
+(defun completion-setup-capf ()
+  "Use snippets, buffer words and keywords as completion sources."
+  (let ((super (apply #'cape-capf-super
+                      (append
+                       (when (derived-mode-p 'emacs-lisp-mode
+                                             'lisp-interaction-mode)
+                         '(elisp-completion-at-point))
+                       '(yasnippet-capf cape-dabbrev cape-keyword)))))
+    (add-hook 'completion-at-point-functions
+              (lambda () (completion-wrap-dedup super))
+              -50 t)))
+
+(add-hook 'prog-mode-hook #'completion-setup-capf)
+(add-hook 'conf-mode-hook #'completion-setup-capf)
+#+END_SRC
+
+*** Code navigation
+Goto definition and find references without LSP.
+
+Definitions come from Universal Ctags, read through Citre (which uses ~readtags~, so it's fast even on big tag files and it's smart about kinds and scopes). References come from the default xref implementation, which greps the project with ripgrep. Both ~ctags~ (Universal Ctags, not Exuberant) and ~readtags~ must be installed system-wide.
+
+#+BEGIN_SRC emacs-lisp
+(setq xref-search-program (if (executable-find "rg") 'ripgrep 'grep))
+#+END_SRC
+
+When there's more than one definition (like a C prototype and the actual function), pick one in the minibuffer instead of opening an xref window that stays around. References still use the xref buffer, since browsing them is useful.
+
+#+BEGIN_SRC emacs-lisp
+(setq xref-show-definitions-function #'xref-show-definitions-completing-read)
+
+(use-package citre
+  :defer t
+  :custom
+  (citre-tags-file-global-cache-dir
+   (file-name-as-directory
+    (expand-file-name "emacs-tags" (or (getenv "XDG_CACHE_HOME") "~/.cache"))))
+  (citre-find-definition-backends '(tags))
+  (citre-find-reference-backends '(tags))
+  (citre-enable-capf-integration nil))
+#+END_SRC
+
+The tags files are managed transparently by ~auto-tags-mode~ below, so we never need to create or update them by hand. They live in the Citre global cache directory, not inside the projects, so they don't pollute any repository.
+
+- When a file of a project is opened for the first time in the session, the tags of the whole project are (re)generated.
+- Every time a file is saved, the tags are regenerated after a short delay. Multiple saves in a row are coalesced, and there's never more than one ~ctags~ running per project.
+- The file list comes from ~rg --files~, so ~.gitignore~ is respected.
+- Everything runs asynchronously. The new tags file is written to a temporary file and renamed in place when done, so lookups never see a half-written file.
+- Files outside of a project (or in a project rooted at ~$HOME~ or ~/~) get the tags of their own directory only, non-recursively, so opening a loose file somewhere doesn't index a huge tree.
+- Remote files are ignored.
+
+#+BEGIN_SRC emacs-lisp
+(defvar auto-tags-ignored-roots '("~/" "/")
+  "Project roots that are never indexed.")
+
+(defvar auto-tags-delay 1
+  "Idle seconds to wait after a save before regenerating the tags.")
+
+(defvar auto-tags--processes (make-hash-table :test #'equal)
+  "Project root -> running ctags process.")
+
+(defvar auto-tags--pending (make-hash-table :test #'equal)
+  "Project roots that need to be regenerated again when ctags finishes.")
+
+(defvar auto-tags--timers (make-hash-table :test #'equal)
+  "Project root -> debounce timer.")
+
+(defvar auto-tags--indexed (make-hash-table :test #'equal)
+  "Project roots already indexed in this session.")
+
+(defun auto-tags--project-root ()
+  "Return the project root of the current buffer, if it should be indexed."
+  (when-let* ((project (project-current))
+              (root (file-name-as-directory
+                     (file-truename (project-root project)))))
+    (unless (member root (mapcar (lambda (dir)
+                                   (file-name-as-directory
+                                    (file-truename dir)))
+                                 auto-tags-ignored-roots))
+      root)))
+
+(defun auto-tags--root ()
+  "Return the directory whose tags the current buffer uses.
+That's the project root, or the buffer's own directory when not in a
+project."
+  (unless (file-remote-p default-directory)
+    (or (auto-tags--project-root)
+        (file-name-as-directory (file-truename default-directory)))))
+
+(defun auto-tags--recursive-p (root)
+  "Non-nil if ROOT is a project root, so it's indexed recursively."
+  (let ((default-directory root))
+    (equal (auto-tags--project-root) root)))
+
+(defun auto-tags--file (root)
+  "Return the tags file of ROOT, where Citre will look for it."
+  (require 'citre)
+  (let ((default-directory root))
+    (citre--tags-file-in-global-cache root)))
+
+(defun auto-tags--command (tagsfile recursive)
+  "Return the shell command that writes the tags of `default-directory'.
+If RECURSIVE is nil, only the files directly inside it are indexed."
+  (let ((ctags (concat "ctags --kinds-all='*' --fields='*' --extras='*'"
+                       " --sort=yes -f " (shell-quote-argument tagsfile))))
+    (cond
+     ((executable-find "rg")
+      (concat "rg --files" (unless recursive " --max-depth 1")
+              " | " ctags " -L -"))
+     (recursive (concat ctags " -R"))
+     (t (concat ctags " *")))))
+
+(defun auto-tags--finish (root process tmp tagsfile)
+  "Install TMP as TAGSFILE of ROOT if PROCESS succeeded."
+  (remhash root auto-tags--processes)
+  (if (and (eq (process-status process) 'exit)
+           (zerop (process-exit-status process))
+           (file-exists-p tmp))
+      (progn
+        (rename-file tmp tagsfile t)
+        ;; Buffers opened before the tags file existed cached its absence.
+        (citre-clear-tags-file-cache))
+    (ignore-errors (delete-file tmp))
+    (message "auto-tags: ctags failed for %s" root))
+  (when (gethash root auto-tags--pending)
+    (auto-tags--start root)))
+
+(defun auto-tags--start (root)
+  "Start generating the tags of ROOT asynchronously."
+  (remhash root auto-tags--pending)
+  (let* ((default-directory root)
+         (tagsfile (auto-tags--file root))
+         (tmp (concat tagsfile ".tmp")))
+    (make-directory (file-name-directory tagsfile) t)
+    (puthash root
+             (make-process
+              :name "auto-tags"
+              :command (list "sh" "-c"
+                             (auto-tags--command
+                              tmp (auto-tags--recursive-p root)))
+              :connection-type 'pipe
+              :noquery t
+              :sentinel (lambda (process _event)
+                          (unless (process-live-p process)
+                            (auto-tags--finish root process tmp tagsfile))))
+             auto-tags--processes)))
+
+(defun auto-tags-update (&optional root)
+  "Regenerate the tags of ROOT, or of the current project."
+  (interactive)
+  (when-let* ((root (or root (auto-tags--root))))
+    (if (process-live-p (gethash root auto-tags--processes))
+        (puthash root t auto-tags--pending)
+      (auto-tags--start root))))
+
+(defun auto-tags--schedule (root)
+  "Regenerate the tags of ROOT after `auto-tags-delay' idle seconds."
+  (when-let* ((timer (gethash root auto-tags--timers)))
+    (cancel-timer timer))
+  (puthash root
+           (run-with-idle-timer auto-tags-delay nil
+                                (lambda ()
+                                  (remhash root auto-tags--timers)
+                                  (auto-tags-update root)))
+           auto-tags--timers))
+
+(defun auto-tags--after-save ()
+  (when-let* ((root (auto-tags--root)))
+    (auto-tags--schedule root)))
+#+END_SRC
+
+The xref backend. Definitions are delegated to Citre. References aren't defined on purpose, so xref falls back to its generic implementation: a ripgrep search for the symbol over the project. In major modes that have their own xref backend (like Emacs Lisp), that one still takes precedence.
+
+#+BEGIN_SRC emacs-lisp
+(defun auto-tags-xref-backend ()
+  "Xref backend using automatically generated ctags."
+  'auto-tags)
+
+(cl-defmethod xref-backend-identifier-at-point ((_backend (eql 'auto-tags)))
+  (require 'citre)
+  (xref-backend-identifier-at-point 'citre))
+
+(cl-defmethod xref-backend-identifier-completion-table
+  ((_backend (eql 'auto-tags)))
+  (require 'citre)
+  (xref-backend-identifier-completion-table 'citre))
+
+(cl-defmethod xref-backend-definitions ((_backend (eql 'auto-tags)) symbol)
+  (require 'citre)
+  (when (citre-tags-file-path)
+    (xref-backend-definitions 'citre symbol)))
+
+#+END_SRC
+
+Function signatures and types in the echo area, also from the tags. When point is on a function name, or inside the arguments of a call, eldoc shows something like ~int factorial(int x)~, with the argument at point highlighted. Real definitions are preferred over prototypes, since they usually have the parameter names. Otherwise, if the symbol at point has a type (a variable, a struct member...), it shows it, like ~int count~. If there's nothing, it shows nothing. Lookup errors are never shown.
+
+#+BEGIN_SRC emacs-lisp
+(defvar auto-tags-eldoc-kinds '("function" "prototype" "macro" "method")
+  "Tag kinds that can provide a signature, in order of preference.")
+
+(defun auto-tags--split-args (signature)
+  "Split SIGNATURE, like \"(int a, char *b)\", into its arguments."
+  (let ((inner (string-trim (substring signature 1 -1)))
+        (depth 0) (start 0) (args nil))
+    (dotimes (i (length inner))
+      (pcase (aref inner i)
+        ((or ?\( ?\[ ?\{ ?<) (setq depth (1+ depth)))
+        ((or ?\) ?\] ?\} ?>) (setq depth (1- depth)))
+        (?, (when (= depth 0)
+              (push (string-trim (substring inner start i)) args)
+              (setq start (1+ i))))))
+    (unless (string-empty-p inner)
+      (push (string-trim (substring inner start)) args))
+    (nreverse args)))
+
+(defun auto-tags--calls-at-point ()
+  "Return the candidates for the function at point, as (NAME . ARG-INDEX).
+The first one is the symbol at point, with a nil ARG-INDEX. The second
+one is the function called by the innermost parenthesis around point,
+with the index of the argument at point."
+  (let* ((ppss (syntax-ppss))
+         (in-string (nth 3 ppss)))
+    (unless (nth 4 ppss)                ; Comment.
+      (delq nil
+            (list
+             (unless in-string
+               (when-let* ((symbol (thing-at-point 'symbol t)))
+                 (cons symbol nil)))
+             (when-let* ((open (nth 1 ppss))
+                         ((eq (char-after open) ?\()))
+               (save-excursion
+                 (let ((pos (if in-string (nth 8 ppss) (point)))
+                       (depth (1+ (car (syntax-ppss open))))
+                       (n 0))
+                   (goto-char (1+ open))
+                   (while (search-forward "," pos t)
+                     (let ((inner (syntax-ppss)))
+                       (when (and (= (car inner) depth) (not (nth 8 inner)))
+                         (setq n (1+ n)))))
+                   (goto-char open)
+                   (skip-chars-backward " \t\n")
+                   (when-let* ((symbol (thing-at-point 'symbol t)))
+                     (cons symbol n))))))))))
+
+(defun auto-tags--lookup (name)
+  "Return the tags named NAME, with the fields eldoc needs.
+The fields are optional because a tags file may not have them at all
+(for example, a project without any language that has signatures)."
+  (citre-tags-get-tags nil name 'exact
+                       :require '(name ext-abspath)
+                       :optional '(ext-kind-full signature typeref line)))
+
+(defun auto-tags--signature-tag (tags)
+  "Return the best tag with a signature among TAGS."
+  (car (seq-sort-by (lambda (tag)
+                      (or (seq-position auto-tags-eldoc-kinds
+                                        (citre-get-tag-field 'ext-kind-full tag))
+                          (length auto-tags-eldoc-kinds)))
+                    #'<
+                    (seq-filter (lambda (tag)
+                                  (citre-get-tag-field 'signature tag))
+                                tags))))
+
+(defun auto-tags--type-tag (tags)
+  "Return the best tag with a type among TAGS.
+Local variables and parameters with the same name are common, so prefer
+the closest definition before point in the current file."
+  (let* ((typed (seq-filter (lambda (tag) (citre-get-tag-field 'typeref tag))
+                            tags))
+         (file (and buffer-file-name (expand-file-name buffer-file-name)))
+         (line (line-number-at-pos))
+         (before (seq-filter
+                  (lambda (tag)
+                    (and file
+                         (equal (citre-get-tag-field 'ext-abspath tag) file)
+                         (<= (or (citre-get-tag-field 'line tag) 0) line)))
+                  typed)))
+    (or (car (last (seq-sort-by (lambda (tag) (citre-get-tag-field 'line tag))
+                                #'< before)))
+        (car typed))))
+
+(defun auto-tags--format-type (tag)
+  "Return the type of TAG, like \"int\" or \"struct point\"."
+  (let ((typeref (citre-get-tag-field 'typeref tag)))
+    (if (string-match "\\`\\([^:]+\\):\\(.*\\)\\'" typeref)
+        (let ((kind (match-string 1 typeref))
+              (type (match-string 2 typeref)))
+          (if (equal kind "typename") type (concat kind " " type)))
+      typeref)))
+
+(defun auto-tags--format-signature (name index tag)
+  "Format the signature of NAME from TAG, highlighting argument INDEX."
+  (let ((args (auto-tags--split-args (citre-get-tag-field 'signature tag))))
+    (when (and index (< index (length args)))
+      (setf (nth index args)
+            (propertize (nth index args)
+                        'face 'eldoc-highlight-function-argument)))
+    (concat (when (citre-get-tag-field 'typeref tag)
+              (concat (auto-tags--format-type tag) " "))
+            (propertize name 'face 'font-lock-function-name-face)
+            "(" (string-join args ", ") ")")))
+
+(defun auto-tags--eldoc-string ()
+  "Return the eldoc string for point, or nil.
+In order: the signature of the symbol at point, the signature of the
+call around point, and the type of the symbol at point."
+  (when (citre-tags-file-path)
+    (let* ((calls (auto-tags--calls-at-point))
+           (symbol (car (seq-find (lambda (call) (null (cdr call))) calls)))
+           (call (seq-find #'cdr calls))
+           (symbol-tags (and symbol (auto-tags--lookup symbol))))
+      (or (when-let* ((tag (auto-tags--signature-tag symbol-tags)))
+            (auto-tags--format-signature symbol nil tag))
+          (when-let* ((tag (and call (auto-tags--signature-tag
+                                      (auto-tags--lookup (car call))))))
+            (auto-tags--format-signature (car call) (cdr call) tag))
+          (when-let* ((tag (auto-tags--type-tag symbol-tags)))
+            (concat (auto-tags--format-type tag) " "
+                    (propertize symbol 'face 'font-lock-variable-name-face)))))))
+
+(defun auto-tags-eldoc (callback &rest _)
+  "Show the signature or type of the thing at point, using the tags."
+  (when-let* ((doc (condition-case nil
+                       (auto-tags--eldoc-string)
+                     (error nil))))
+    (funcall callback doc)))
+
+(define-minor-mode auto-tags-mode
+  "Keep the project tags up to date and use them for xref and eldoc."
+  :lighter nil
+  (if auto-tags-mode
+      (progn
+        (require 'citre)
+        (add-hook 'after-save-hook #'auto-tags--after-save nil t)
+        (add-hook 'xref-backend-functions #'auto-tags-xref-backend 50 t)
+        (add-hook 'eldoc-documentation-functions #'auto-tags-eldoc 50 t)
+        (when-let* ((root (auto-tags--root))
+                    ((not (gethash root auto-tags--indexed))))
+          (puthash root t auto-tags--indexed)
+          (auto-tags-update root)))
+    (remove-hook 'after-save-hook #'auto-tags--after-save t)
+    (remove-hook 'xref-backend-functions #'auto-tags-xref-backend t)
+    (remove-hook 'eldoc-documentation-functions #'auto-tags-eldoc t)))
+
+(when (and (executable-find "ctags") (executable-find "readtags"))
+  (add-hook 'prog-mode-hook #'auto-tags-mode))
 #+END_SRC
 
 *** Bindings
