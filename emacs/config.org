@@ -118,11 +118,98 @@ Modus Vivendi is great: very dark, very readable, and the best: builtin. We need
  'modus-themes-after-load-theme-hook
  (lambda ()
    (set-face-attribute 'default nil :family
-		       "Adwaita Mono" :height 120)
+		       "Bitstream Vera Sans Mono" :height 112)
    (set-face-attribute 'fixed-pitch nil :family
-		       "Adwaita Mono" :height 120)
+		       "Bitstream Vera Sans Mono" :height 112)
    (set-face-attribute 'variable-pitch nil :family
-		       "Adwaita Sans" :height 130)))
+		       "DejaVu Sans" :height 112)))
+#+END_SRC
+
+The colors, though, are the ones from Tomorrow Night Bright, applied through the Modus palette overrides. That way everything Modus supports (which is a lot of packages) gets the new colors consistently, and the Modus options above keep working.
+
+The base colors of the Modus palette are replaced by the twelve Tomorrow ones (Modus has no orange, so it takes the place of the warm yellow). Then the semantic mappings follow the original Tomorrow scheme, the one most ports use: keywords purple, strings green, functions blue, types yellow, constants and numbers orange, variables red, operators aqua.
+
+#+BEGIN_SRC emacs-lisp :tangle early-init.el
+(setq modus-vivendi-palette-overrides
+      '(;; Tomorrow Night Bright.
+        (bg-main "#000000")
+        (bg-dim "#151515")
+        (bg-hl-line "#2a2a2a")
+        (bg-region "#424242")
+        (fg-region unspecified)
+        (bg-active "#424242")
+        (bg-inactive "#2a2a2a")
+        (fg-main "#eaeaea")
+        (fg-dim "#969896")
+        (red "#d54e53")
+        (red-warmer "#d54e53")
+        (red-cooler "#d54e53")
+        (red-faint "#d54e53")
+        (yellow "#e7c547")
+        (yellow-cooler "#e7c547")
+        (yellow-faint "#e7c547")
+        (yellow-warmer "#e78c45")
+        (rust "#e78c45")
+        (green "#b9ca4a")
+        (green-warmer "#b9ca4a")
+        (green-cooler "#b9ca4a")
+        (green-faint "#b9ca4a")
+        (cyan "#70c0b1")
+        (cyan-warmer "#70c0b1")
+        (cyan-cooler "#70c0b1")
+        (cyan-faint "#70c0b1")
+        (blue "#7aa6da")
+        (blue-warmer "#7aa6da")
+        (blue-cooler "#7aa6da")
+        (blue-faint "#7aa6da")
+        (magenta "#c397d8")
+        (magenta-warmer "#c397d8")
+        (magenta-cooler "#c397d8")
+        (magenta-faint "#c397d8")
+
+        ;; Code.
+        (comment fg-dim)
+        (docstring fg-dim)
+        (keyword magenta)
+        (builtin cyan)
+        (preprocessor magenta)
+        (string green)
+        (fnname blue)
+        (fnname-call blue)
+        (type yellow)
+        (constant yellow-warmer)
+        (number yellow-warmer)
+        (variable red)
+        (variable-use fg-main)
+        (property fg-main)
+        (operator cyan)
+        (rx-backslash magenta)
+        (rx-construct yellow-warmer)
+
+        ;; Interface.
+        (bg-mode-line-active "#424242")
+        (fg-mode-line-active fg-main)
+        (border-mode-line-active "#424242")
+        (bg-mode-line-inactive "#2a2a2a")
+        (fg-mode-line-inactive fg-dim)
+        (border-mode-line-inactive "#2a2a2a")
+        (err red)
+        (warning yellow-warmer)
+        (info green)
+        (fg-prompt blue)
+        (fg-link blue)
+        (underline-link blue)
+        (accent-0 blue)
+        (accent-1 magenta)
+        (accent-2 cyan)
+        (accent-3 yellow)
+
+        ;; Headings, like in the Emacs port of Tomorrow.
+        (fg-heading-1 blue)
+        (fg-heading-2 magenta)
+        (fg-heading-3 cyan)
+        (fg-heading-4 yellow)))
+
 (modus-themes-load-theme 'modus-vivendi)
 #+END_SRC
 
@@ -182,12 +269,12 @@ Emacs has a very low default nesting limit that's commonly exceeded even on buil
 (setq max-lisp-eval-depth 10000)
 #+END_SRC
 
-Enable ~upcase-region~ and ~downcase-region~.
+Enable commands that are disabled by default.
 
 #+BEGIN_SRC emacs-lisp
 (put 'upcase-region 'disabled nil)
 (put 'downcase-region 'disabled nil)
-#+END_SRC emacs-lisp
+#+END_SRC
 
 *** Compile mode
 No default command, colorize the buffer.
@@ -387,6 +474,12 @@ Cape glues the sources together into a single completion function, so snippets, 
 
 #+BEGIN_SRC emacs-lisp
 (use-package cape
+  :init
+  ;; Match buffer words case-insensitively, but insert them with their
+  ;; original case. By default a lowercase input downcases the candidates,
+  ;; turning myVariable into myvariable.
+  (setq dabbrev-case-fold-search t)
+  (setq dabbrev-case-replace nil)
   :custom
   (cape-dabbrev-min-length 3)
   (cape-dabbrev-buffer-function #'cape-same-mode-buffers))
