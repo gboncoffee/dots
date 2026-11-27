@@ -985,12 +985,15 @@ First let's make all languages use treesitter by default.
 Basic support.
 
 #+BEGIN_SRC emacs-lisp
+(defun go-configs ()
+  (setq tab-width 4)
+  (setq indent-tabs-mode t))
+
 (use-package go-mode
   :mode "\\.go\\'"
   :hook
-  (go-mode . (lambda ()
-	       (setq tab-width 4)
-	       (setq indent-tabs-mode t))))
+  (go-mode . go-configs)
+  (go-ts-mode . go-configs))
 #+END_SRC
 
 *** C/C++
