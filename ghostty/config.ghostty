@@ -1,9 +1,0 @@
-theme = Tomorrow Night Bright
-cursor-style = block
-cursor-style-blink = false
-shell-integration-features = no-cursor,sudo,title,ssh-env,no-ssh-terminfo
-font-family = Liberation Mono
-font-size = 12
-notify-on-command-finish = unfocused
-notify-on-command-finish-action = bell,notify
-notify-on-command-finish-after = 1s

@@ -31,6 +31,10 @@ unset rc
 _bg_restore() {
     if [ -n "$SSH_CONNECTION" ]; then
         printf '\e]11;#002451\a'   # ainda em SSH: volta ao azul
+    elif [ -n "$KONSOLE_VERSION" ]; then
+        # O Konsole não suporta OSC 111: pinta com o fundo do tema
+        # TomorrowNightBright. Ajuste se trocar de esquema.
+        printf '\e]11;#000000\a'
     else
         printf '\e]111\a'          # local: volta ao fundo do tema
     fi
